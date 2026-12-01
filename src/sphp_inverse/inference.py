@@ -22,11 +22,11 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from sklearn.preprocessing import StandardScaler
 
 from . import geometry
 from .data import GEO_NAMES, GEO_UNITS, fit_geo_scaler, load_dataset, reference_split
 from .ids import encode_id
+from .geo_param import GeoScaler
 from .keras_import import load_keras_weights
 from .models.cvae import CVAEConfig, GeometryCVAE
 from .targets import TARGET_SETS
@@ -43,9 +43,7 @@ def load_model(model_dir, device="cpu", n_blocks=None, n_freq=None):
         cfg = CVAEConfig(**{**ck["model_config"], "spec_filters": tuple(ck["model_config"]["spec_filters"])})
         model = GeometryCVAE(cfg)
         model.load_state_dict(ck["model"])
-        scaler = StandardScaler()
-        scaler.mean_, scaler.scale_ = np.asarray(ck["scaler_mean"]), np.asarray(ck["scaler_scale"])
-        scaler.var_, scaler.n_features_in_ = scaler.scale_ ** 2, len(scaler.mean_)
+        scaler = GeoScaler(ck.get("geo_param", "raw"), ck["scaler_mean"], ck["scaler_scale"])
     elif (model_dir / "weights.npz").exists():
         table = json.load(open(model_dir / "layers.json"))
         # each residual block with BatchNorm has 3 BN layers; the decoder has 5 block sequences

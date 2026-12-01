@@ -60,9 +60,13 @@ def design(model, surrogate, scaler, target, mask=None, cfg: DesignConfig = Desi
     rng = np.random.default_rng(cfg.seed)
     z0 = m + rng.standard_normal((cfg.n_candidates, len(m))) @ L.T
 
-    # geometry scaling chain: cVAE-scaled -> physical -> surrogate-scaled (both StandardScalers, so affine)
-    c_mean = torch.tensor(scaler.mean_, dtype=dt, device=device)
-    c_scale = torch.tensor(scaler.scale_, dtype=dt, device=device)
+    # geometry scaling chain: cVAE-scaled -> physical -> surrogate-scaled (differentiable)
+    if hasattr(scaler, "torch_inverse"):
+        to_phys = scaler.torch_inverse
+    else:  # plain StandardScaler (affine)
+        c_mean = torch.tensor(scaler.mean_, dtype=dt, device=device)
+        c_scale = torch.tensor(scaler.scale_, dtype=dt, device=device)
+        to_phys = lambda g: g * c_scale + c_mean
     sm = torch.tensor(s_mean, dtype=dt, device=device)
     ss = torch.tensor(s_scale, dtype=dt, device=device)
     tgt = torch.as_tensor(np.asarray(target), dtype=dt, device=device)
@@ -87,7 +91,7 @@ def design(model, surrogate, scaler, target, mask=None, cfg: DesignConfig = Desi
 
     def forward(z, ci):
         g_scaled = model.decoder(z, cond_bank[ci])
-        phys = g_scaled * c_scale + c_mean
+        phys = to_phys(g_scaled)
         spec = surr((phys - sm) / ss)
         err = ((spec - tgt)[:, msk] ** 2).mean(1)
         out_of_box = (torch.relu(lo - phys) + torch.relu(phys - hi)).pow(2).sum(1)

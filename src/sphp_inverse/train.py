@@ -21,7 +21,8 @@ import torch
 import yaml
 
 from .callbacks import EarlyStopping, ReduceLROnPlateau
-from .data import fit_geo_scaler, load_dataset, reference_split
+from .data import load_dataset, reference_split
+from .geo_param import GeoScaler, ar_weights
 from .models.cvae import CVAEConfig, GeometryCVAE, reference_loss
 
 
@@ -33,6 +34,9 @@ class TrainConfig:
     split_seed: int = 42
     scaler_fit: str = "all"            # "all" (reference) or "train"
     freq_slice: list | None = None     # e.g. [35, 110] for the reduced range
+    geo_param: str = "raw"             # "raw" (reference) or "ar" (log aspect ratios + size; see geo_param.py)
+    ar_weight: bool = False            # weight training samples by 1 / p(log d/w) (flat in in-plane aspect ratio)
+    ar_weight_max_ratio: float = 10.0  # clip: largest weight <= this x smallest
     # model
     latent_dim: int = 8
     n_blocks: int = 1
@@ -139,12 +143,13 @@ def train(cfg: TrainConfig, data_path, out_dir, seed=0, device=None, verbose=Tru
     ds = load_dataset(data_path)
     R = ds.R if cfg.freq_slice is None else ds.R[:, cfg.freq_slice[0]:cfg.freq_slice[1]]
     split = reference_split(len(ds.geo), cfg.test_fraction, cfg.val_fraction, cfg.split_seed)
-    scaler = fit_geo_scaler(ds.geo, None if cfg.scaler_fit == "all" else split.train)
+    scaler = GeoScaler(cfg.geo_param).fit(ds.geo, None if cfg.scaler_fit == "all" else split.train)
     geo = scaler.transform(ds.geo).astype(np.float32)
     to = lambda a: torch.from_numpy(a).to(device)
     x_tr, y_tr = to(geo[split.train]), to(R[split.train])
     x_va, y_va = to(geo[split.val]), to(R[split.val])
     x_te, y_te = to(geo[split.test]), to(R[split.test])
+    w_tr = to(ar_weights(ds.geo[split.train], max_ratio=cfg.ar_weight_max_ratio)) if cfg.ar_weight else None
 
     # ---- model, optimiser, callbacks
     model = GeometryCVAE(CVAEConfig(n_freq=R.shape[1], latent_dim=cfg.latent_dim, n_blocks=cfg.n_blocks,
@@ -168,7 +173,8 @@ def train(cfg: TrainConfig, data_path, out_dir, seed=0, device=None, verbose=Tru
                 if cfg.cond_mask:
                     yb = random_care_masks(yb, cfg, step_thz, gen)
                 pred, mu, logvar = model(xb, yb)
-                loss, recon, kl = reference_loss(xb, pred, mu, logvar, cfg.beta)
+                loss, recon, kl = reference_loss(xb, pred, mu, logvar, cfg.beta,
+                                                 None if w_tr is None else w_tr[idx])
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
                 opt.step()
@@ -205,7 +211,8 @@ def train(cfg: TrainConfig, data_path, out_dir, seed=0, device=None, verbose=Tru
                "gpu": torch.cuda.get_device_name(0) if device.type == "cuda" else None,
                "python": platform.python_version()}, open(out_dir / "env.json", "w"), indent=1)
     torch.save({"model": model.state_dict(), "model_config": asdict(model.cfg),
-                "scaler_mean": scaler.mean_, "scaler_scale": scaler.scale_}, out_dir / "model.pt")
+                "scaler_mean": scaler.mean_, "scaler_scale": scaler.scale_, "geo_param": cfg.geo_param},
+               out_dir / "model.pt")
     return metrics
 
 

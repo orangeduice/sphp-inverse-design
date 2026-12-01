@@ -208,9 +208,19 @@ class GeometryCVAE(nn.Module):
         return torch.stack(out)
 
 
-def reference_loss(geo, geo_pred, mu, logvar, beta=1e-3):
-    """Loss exactly as in the Keras notebook: MSE over all elements + beta * KL normalised by latent_dim."""
-    recon = F.mse_loss(geo_pred.reshape(-1), geo.reshape(-1))
+def reference_loss(geo, geo_pred, mu, logvar, beta=1e-3, weight=None):
+    """Loss exactly as in the Keras notebook: MSE over all elements + beta * KL normalised by latent_dim.
+
+    weight (N,), optional: per-sample weights (mean ~1). Both terms become weighted means over the batch;
+    weight=None (or all ones) gives the reference loss exactly.
+    """
     latent = mu.shape[1]
-    kl = beta * torch.mean(-0.5 / latent * torch.sum(1 + logvar - mu ** 2 - torch.exp(logvar), dim=-1))
+    kl_i = -0.5 / latent * torch.sum(1 + logvar - mu ** 2 - torch.exp(logvar), dim=-1)
+    if weight is None:
+        recon = F.mse_loss(geo_pred.reshape(-1), geo.reshape(-1))
+        kl = beta * torch.mean(kl_i)
+    else:
+        wn = weight / weight.sum()
+        recon = torch.sum(wn * ((geo_pred - geo) ** 2).mean(1))
+        kl = beta * torch.sum(wn * kl_i)
     return recon + kl, recon, kl
